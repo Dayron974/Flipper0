@@ -82,7 +82,16 @@ void drawScreenFrame(
 
 void showScreen(Screen screen) {
 
+    // Arret de l'acquisition avant de quitter le scanner
+    if (currentScreen == Screen::SCANNER &&
+        screen != Screen::SCANNER) {
+
+        stopScanner();
+    }
+
     currentScreen = screen;
+
+    // Conserver le switch existant...
 
     switch (currentScreen) {
 
@@ -156,24 +165,41 @@ void updateIHM() {
 
     auto touch = M5.Touch.getDetail();
 
-    if (!touch.wasPressed()) {
-        return;
+    if (touch.wasPressed()) {
+
+        int x = touch.x;
+        int y = touch.y;
+
+        if (currentScreen == Screen::HOME) {
+
+            handleHomeTouch(x, y);
+
+        } else if (backPressed(x, y)) {
+
+            showScreen(Screen::HOME);
+
+        } else {
+
+            switch (currentScreen) {
+
+                case Screen::SCANNER:
+                    handleScannerTouch(x, y);
+                    break;
+
+                default:
+                    break;
+            }
+        }
     }
 
-    int x = touch.x;
-    int y = touch.y;
+    // Actualisation des ecrans dynamiques
+    switch (currentScreen) {
 
-    // Gestion du menu principal
-    if (currentScreen == Screen::HOME) {
+        case Screen::SCANNER:
+            updateScanner();
+            break;
 
-        handleHomeTouch(x, y);
-        return;
-    }
-
-    // Gestion du bouton Retour
-    if (backPressed(x, y)) {
-
-        showScreen(Screen::HOME);
-        return;
+        default:
+            break;
     }
 }

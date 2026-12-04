@@ -12,6 +12,9 @@
 #include <RadioLib.h>
 #include "esp_timer.h"
 #include "ihm.h"
+#include "radio_scan.h"
+
+constexpr bool SIMULATE_RADIO = true;
 
 // ===================== Broches Tab5 =====================
 #define PIN_SCK    5    // M5-Bus broche 11 <- SCK du CC1101
@@ -263,6 +266,53 @@ float mesurerRSSI(uint32_t freqHz, float* rssiMax)
   return somme / SCAN_ECHANTILLONS;
 }
 
+bool radioScanStart(uint8_t profile) {
+    if (SIMULATE_RADIO) return true;
+
+    if (profile >= NB_PROFILS) return false;
+
+    arreter();
+
+    int code = configurerBase(PROFILS_BW[profile]);
+
+    if (code == RADIOLIB_ERR_NONE) {
+        code = radio.setOOK(true);
+    }
+
+    if (code != RADIOLIB_ERR_NONE) {
+        arreter();
+        return false;
+    }
+
+    return true;
+}
+
+float radioScanMeasure(uint32_t frequencyHz, float* rssiMax) {
+if (SIMULATE_RADIO) {
+
+        delay(4);
+
+        float distance =
+            (static_cast<float>(frequencyHz) - 433920000.0f)
+            / 100000.0f;
+
+        float rssi =
+            -110.0f + 60.0f * expf(-0.5f * distance * distance);
+
+        *rssiMax = rssi + 3.0f;
+
+        return rssi;
+    }
+
+    return mesurerRSSI(frequencyHz, rssiMax);
+}
+
+void radioScanStop() {
+    if (SIMULATE_RADIO) return;
+
+    arreter();
+}
+
 void scanRSSI()
 {
   arreter();
@@ -452,16 +502,29 @@ void setup()
 
 void loop()
 {
-  if (Serial.available())
-  {
+  if (Serial.available()) {
+
     char c = Serial.read();
-    if (c == 't') testRaccordement();
-    else if (c == 's') scanRSSI();
-    else if (c == 'r') demarrerRAW();
-    else if (c == 'p') demarrerPaquets();
-    else if (c == 'x') { arreter(); Serial.println("# Stop"); }
-    else if (c == 'h') aide();
-  }
+
+    if (isScannerRunning()) {
+
+        if (c == 'x') {
+            stopScanner();
+        }
+        else if (c != '\n' && c != '\r') {
+            Serial.println("Radio busy: IHM scan running");
+        }
+
+    } else {
+
+        if (c == 't') testRaccordement();
+        else if (c == 's') scanRSSI();
+        else if (c == 'r') demarrerRAW();
+        else if (c == 'p') demarrerPaquets();
+        else if (c == 'x') arreter();
+        else if (c == 'h') aide();
+    }
+}
 
   if (mode == RAW) gererRAW();
   else if (mode == PAQUETS) gererPaquets();

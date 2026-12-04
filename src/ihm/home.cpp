@@ -2,18 +2,6 @@
 #include <M5Unified.h>
 
 // ==================================================
-// Couleurs RGB565
-// ==================================================
-
-constexpr uint16_t COLOR_BG       = 0x10A3;
-constexpr uint16_t COLOR_CARD     = 0x1926;
-constexpr uint16_t COLOR_BORDER   = 0x32CB;
-constexpr uint16_t COLOR_ACCENT   = 0x5EF5;
-constexpr uint16_t COLOR_TEXT     = 0xFFFF;
-constexpr uint16_t COLOR_MUTED    = 0x94F6;
-constexpr uint16_t COLOR_SELECTED = 0x1B69;
-
-// ==================================================
 // Structure d'un bouton
 // ==================================================
 
