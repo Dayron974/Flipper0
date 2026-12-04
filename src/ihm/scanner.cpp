@@ -1,6 +1,6 @@
 #include <M5Unified.h>
 #include "ihm.h"
-#include "radio_scan.h"
+#include "radio_interface.h"
 
 // Parametres du balayage
 static constexpr uint32_t FREQ_MIN = 433050000;

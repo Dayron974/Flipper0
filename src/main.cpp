@@ -12,9 +12,20 @@
 #include <RadioLib.h>
 #include "esp_timer.h"
 #include "ihm.h"
-#include "radio_scan.h"
+#include "radio_interface.h"
+#include <cmath>
 
 constexpr bool SIMULATE_RADIO = true;
+
+static RawRxState rawRxState = RawRxState::IDLE;
+static uint32_t rawDemoStartMs = 0;
+
+static FskRxState fskRxState = FskRxState::IDLE;
+static uint32_t fskDemoStartMs = 0;
+
+bool radioIsSimulated() {
+    return SIMULATE_RADIO;
+}
 
 // ===================== Broches Tab5 =====================
 #define PIN_SCK    5    // M5-Bus broche 11 <- SCK du CC1101
@@ -267,9 +278,13 @@ float mesurerRSSI(uint32_t freqHz, float* rssiMax)
 }
 
 bool radioScanStart(uint8_t profile) {
-    if (SIMULATE_RADIO) return true;
+    if (profile >= NB_PROFILS ||
+        radioRawIsRunning() ||
+        radioFskIsRunning()) {
+        return false;
+    }
 
-    if (profile >= NB_PROFILS) return false;
+    if (SIMULATE_RADIO) return true;
 
     arreter();
 
@@ -390,23 +405,82 @@ void demarrerRAW()
   Serial.println("RAW;num;t_us;rssi_max_dbm;nb_fronts;debordements;durees_us(+haut/-bas)");
 }
 
+static void publierCaptureRAW(
+    const int32_t* data,
+    uint16_t n,
+    uint32_t perdus,
+    float rssiMax,
+    int64_t timestamp
+) {
+
+    if (n < MIN_FRONTS) return;
+
+    numeroTrame++;
+
+    // Capture demandee depuis l'IHM
+    if (rawRxState == RawRxState::WAITING) {
+
+        // Arret apres reception d'une capture
+        if (!SIMULATE_RADIO) {
+            arreter();
+        }
+
+        bool success = setRawCapture(
+            data,
+            n,
+            rssiMax,
+            perdus,
+            numeroTrame,
+            timestamp
+        );
+
+        rawRxState = success ?
+            RawRxState::COMPLETE :
+            RawRxState::ERROR;
+    }
+
+    // Conservation des sorties serie originales
+    Serial.printf(
+        "RAW;%lu;%lld;%.0f;%u;%lu;",
+        (unsigned long)numeroTrame,
+        (long long)timestamp,
+        rssiMax,
+        (unsigned)n,
+        (unsigned long)perdus
+    );
+
+    for (uint16_t i = 0; i < n; i++) {
+        Serial.printf("%ld ", (long)data[i]);
+    }
+
+    Serial.println();
+}
+
 void envoyerTrameRAW()
 {
-  static int32_t copie[MAX_FRONTS];
-  noInterrupts();
-  uint16_t n = nbFronts;
-  uint32_t perdus = nbDebordements;
-  for (uint16_t i = 0; i < n; i++) copie[i] = fronts[i];
-  nbFronts = 0;
-  nbDebordements = 0;
-  interrupts();
+    static int32_t copie[MAX_FRONTS];
 
-  if (n < MIN_FRONTS) return;
-  numeroTrame++;
-  Serial.printf("RAW;%lu;%lld;%.0f;%u;%lu;", (unsigned long)numeroTrame, (long long)debutTrameUs, rssiMaxTrame, n,
-                (unsigned long)perdus);
-  for (uint16_t i = 0; i < n; i++) Serial.printf("%ld ", (long)copie[i]);
-  Serial.println();
+    noInterrupts();
+
+    uint16_t n = nbFronts;
+    uint32_t perdus = nbDebordements;
+
+    for (uint16_t i = 0; i < n; i++) {
+        copie[i] = fronts[i];
+    }
+
+    nbFronts = 0;
+    nbDebordements = 0;
+
+    interrupts();
+
+    publierCaptureRAW(
+        copie,
+        n,
+        perdus,
+        rssiMaxTrame,
+        debutTrameUs
+    );
 }
 
 void gererRAW()
@@ -440,6 +514,102 @@ void gererRAW()
   }
 }
 
+bool radioRawStart() {
+
+    if (radioRawIsRunning() ||
+        radioFskIsRunning() ||
+        isScannerRunning()) {
+
+        return false;
+    }
+
+    if (SIMULATE_RADIO) {
+
+        rawDemoStartMs = millis();
+
+    } else {
+
+        demarrerRAW();
+
+        if (mode != RAW) {
+            arreter();
+            rawRxState = RawRxState::ERROR;
+            return false;
+        }
+    }
+
+    rawRxState = RawRxState::WAITING;
+
+    return true;
+}
+
+void radioRawStop() {
+
+    if (rawRxState == RawRxState::WAITING &&
+        !SIMULATE_RADIO) {
+
+        arreter();
+    }
+
+    rawRxState = RawRxState::IDLE;
+}
+
+bool radioRawIsRunning() {
+    return rawRxState == RawRxState::WAITING;
+}
+
+// Génération d'une trame RAW simulée
+
+static void generateDemoRawCapture() {
+
+    constexpr int32_t T = 350;
+    constexpr uint32_t frame = 0xA5B32C;
+    constexpr int REPETITIONS = 3;
+    constexpr int NB_BITS = 24;
+
+    int32_t demo[1 + REPETITIONS * (2 + 2 * NB_BITS)];
+    uint16_t index = 0;
+
+    demo[index++] = -180;
+
+    for (int r = 0; r < REPETITIONS; r++) {
+
+        demo[index++] = T;
+        demo[index++] = -31 * T;
+
+        for (int bit = NB_BITS - 1; bit >= 0; bit--) {
+
+            bool value = (frame >> bit) & 1;
+
+            demo[index++] = value ? 3 * T : T;
+            demo[index++] = value ? -T : -3 * T;
+        }
+    }
+
+    index--;
+
+    publierCaptureRAW(
+        demo,
+        index,
+        0,
+        -54.0f,
+        tempsUs()
+    );
+}
+
+RawRxState radioRawPoll() {
+
+    if (SIMULATE_RADIO &&
+        rawRxState == RawRxState::WAITING) {
+
+        if (millis() - rawDemoStartMs >= 700) {
+            generateDemoRawCapture();
+        }
+    }
+
+    return rawRxState;
+}
+
 // ============================================================
 //            A05 - Capture paquets FSK horodatee
 // ============================================================
@@ -463,28 +633,209 @@ void demarrerPaquets()
   Serial.println("PKT;num;t_us;rssi_dbm;lqi;longueur;crc_ok;donnees_hex");
 }
 
+static void publierPaquetFSK(
+    const uint8_t* data,
+    size_t longueur,
+    size_t longueurOriginale,
+    float rssi,
+    uint8_t lqi,
+    bool crcOK,
+    int64_t timestamp
+) {
+
+    numeroTrame++;
+
+    // Reception demandee par l'IHM
+    if (fskRxState == FskRxState::WAITING) {
+
+        if (!SIMULATE_RADIO) {
+            arreter();
+        }
+
+        bool success = setFskCapture(
+            data,
+            longueur,
+            longueurOriginale,
+            rssi,
+            lqi,
+            crcOK,
+            numeroTrame,
+            timestamp
+        );
+
+        fskRxState = success ?
+            FskRxState::COMPLETE :
+            FskRxState::ERROR;
+    }
+
+    // Conservation du format CSV original
+    Serial.printf(
+        "PKT;%lu;%lld;%.1f;%u;%u;%d;",
+        (unsigned long)numeroTrame,
+        (long long)timestamp,
+        rssi,
+        (unsigned)lqi,
+        (unsigned)longueur,
+        crcOK ? 1 : 0
+    );
+
+    for (size_t i = 0; i < longueur; i++) {
+        Serial.printf("%02X", (unsigned)data[i]);
+    }
+
+    Serial.println();
+}
+
 void gererPaquets()
 {
   if (!paquetRecu) return;
+
   paquetRecu = false;
+
   int64_t t = tempsUs();
 
-  uint8_t donnees[64];
-  size_t longueur = radio.getPacketLength();
-  if (longueur > sizeof(donnees)) longueur = sizeof(donnees);
-  int code = radio.readData(donnees, longueur);
+    // La FIFO doit contenir le paquet complet : longueur + donnees + statuts.
+    uint8_t donnees[64] = {};
 
-  if (code == RADIOLIB_ERR_NONE || code == RADIOLIB_ERR_CRC_MISMATCH)
-  {
-    numeroTrame++;
-    Serial.printf("PKT;%lu;%lld;%.1f;%u;%u;%d;", (unsigned long)numeroTrame, (long long)t, radio.getRSSI(),
-                  radio.getLQI(), (unsigned)longueur, code == RADIOLIB_ERR_NONE ? 1 : 0);
-    for (size_t i = 0; i < longueur; i++) Serial.printf("%02X", donnees[i]);
-    Serial.println();
-  }
-  else afficherCode("lecture paquet", code);
+    size_t longueurOriginale = radio.getPacketLength();
+    if (longueurOriginale > RADIOLIB_CC1101_FIFO_SIZE - 3) {
+        afficherCode("longueur paquet", RADIOLIB_ERR_PACKET_TOO_LONG);
+        radio.finishReceive();
+        if (fskRxState == FskRxState::WAITING) {
+            arreter();
+            fskRxState = FskRxState::ERROR;
+        } else if (mode == PAQUETS) {
+            int restartCode = radio.startReceive();
+            if (restartCode != RADIOLIB_ERR_NONE) {
+                afficherCode("relance paquets", restartCode);
+                arreter();
+            }
+        }
+        return;
+    }
 
-  radio.startReceive();
+    size_t longueur = longueurOriginale;
+    int code = radio.readData(donnees, longueurOriginale);
+
+    if (code == RADIOLIB_ERR_NONE ||
+        code == RADIOLIB_ERR_CRC_MISMATCH) {
+
+        float rssi = radio.getRSSI();
+        uint8_t lqi = radio.getLQI();
+
+        publierPaquetFSK(
+            donnees,
+            longueur,
+            longueurOriginale,
+            rssi,
+            lqi,
+            code == RADIOLIB_ERR_NONE,
+            t
+        );
+
+    } else {
+
+        afficherCode("lecture paquet", code);
+
+        if (fskRxState == FskRxState::WAITING) {
+
+            arreter();
+            fskRxState = FskRxState::ERROR;
+        }
+    }
+
+    // Relance uniquement en reception continue
+    if (mode == PAQUETS) {
+
+        int restartCode = radio.startReceive();
+
+        if (restartCode != RADIOLIB_ERR_NONE) {
+            afficherCode("relance paquets", restartCode);
+            arreter();
+        }
+    }
+}
+
+bool radioFskStart() {
+
+    if (radioFskIsRunning() ||
+        radioRawIsRunning() ||
+        isScannerRunning()) {
+
+        return false;
+    }
+
+    if (SIMULATE_RADIO) {
+
+        fskDemoStartMs = millis();
+
+    } else {
+
+        demarrerPaquets();
+
+        if (mode != PAQUETS) {
+
+            arreter();
+            fskRxState = FskRxState::ERROR;
+
+            return false;
+        }
+    }
+
+    fskRxState = FskRxState::WAITING;
+
+    return true;
+}
+
+void radioFskStop() {
+
+    if (fskRxState == FskRxState::WAITING &&
+        !SIMULATE_RADIO) {
+
+        arreter();
+    }
+
+    fskRxState = FskRxState::IDLE;
+}
+
+bool radioFskIsRunning() {
+
+    return fskRxState == FskRxState::WAITING;
+}
+
+static void generateDemoFskPacket() {
+
+    const uint8_t demo[] = {
+        0xA5, 0x32, 0xFF, 0x01,
+        0x04, 0xB2, 0x8C, 0x00,
+        0x10, 0x22, 0x33, 0x44,
+        0x55, 0x66, 0x77, 0x88,
+        0x99, 0xAA, 0xBB, 0xCC
+    };
+
+    publierPaquetFSK(
+        demo,
+        sizeof(demo),
+        sizeof(demo),
+        -62.5f,
+        35,
+        true,
+        tempsUs()
+    );
+}
+
+FskRxState radioFskPoll() {
+
+    if (SIMULATE_RADIO &&
+        fskRxState == FskRxState::WAITING) {
+
+        if (millis() - fskDemoStartMs >= 700) {
+
+            generateDemoFskPacket();
+        }
+    }
+
+    return fskRxState;
 }
 
 // ============================================================
@@ -502,32 +853,88 @@ void setup()
 
 void loop()
 {
-  if (Serial.available()) {
+    // ============ Commandes serie ============
 
-    char c = Serial.read();
+    if (Serial.available()) {
 
-    if (isScannerRunning()) {
+        char c = Serial.read();
 
-        if (c == 'x') {
-            stopScanner();
-        }
-        else if (c != '\n' && c != '\r') {
-            Serial.println("Radio busy: IHM scan running");
+        if (c == '\n' || c == '\r') {
+            // Ignorer
         }
 
-    } else {
+        else if (c == 'h') {
+            aide();
+        }
 
-        if (c == 't') testRaccordement();
-        else if (c == 's') scanRSSI();
-        else if (c == 'r') demarrerRAW();
-        else if (c == 'p') demarrerPaquets();
-        else if (c == 'x') arreter();
-        else if (c == 'h') aide();
+        // Scanner IHM actif
+        else if (isScannerRunning()) {
+
+            if (c == 'x') {
+                stopScanner();
+            } else {
+                Serial.println(
+                    "Radio busy: scanner"
+                );
+            }
+        }
+
+        // Acquisition RAW IHM active
+        else if (radioRawIsRunning()) {
+
+            if (c == 'x') {
+                radioRawStop();
+            } else {
+                Serial.println(
+                    "Radio busy: RAW capture"
+                );
+            }
+        }
+
+        // Acquisition FSK IHM active
+        else if (radioFskIsRunning()) {
+
+            if (c == 'x') {
+                radioFskStop();
+            } else {
+                Serial.println(
+                    "Radio busy: FSK capture"
+                );
+            }
+        }
+
+        // Pas d'acces au CC1101 en simulation
+        else if (SIMULATE_RADIO) {
+
+            Serial.println(
+                "Radio commands disabled in simulation"
+            );
+        }
+
+        // Commandes originales 
+        else {
+
+            if (c == 't') testRaccordement();
+            else if (c == 's') scanRSSI();
+            else if (c == 'r') demarrerRAW();
+            else if (c == 'p') demarrerPaquets();
+            else if (c == 'x') arreter();
+        }
     }
-}
 
-  if (mode == RAW) gererRAW();
-  else if (mode == PAQUETS) gererPaquets();
+    // ============ Acquisition radio ============
 
-  updateIHM();
+    if (!SIMULATE_RADIO) {
+
+        if (mode == RAW) {
+            gererRAW();
+        }
+        else if (mode == PAQUETS) {
+            gererPaquets();
+        }
+    }
+
+    // ============ Interface graphique ============
+
+    updateIHM();
 }

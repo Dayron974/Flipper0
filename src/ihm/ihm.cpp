@@ -88,6 +88,16 @@ void showScreen(Screen screen) {
 
         stopScanner();
     }
+    if (currentScreen == Screen::RAW_VIEWER &&
+    screen != Screen::RAW_VIEWER) {
+
+    stopRawViewer();
+    }
+
+    if (currentScreen == Screen::FSK_VIEWER &&
+        screen != Screen::FSK_VIEWER) {
+        stopFskViewer();
+    }
 
     currentScreen = screen;
 
@@ -165,6 +175,7 @@ void updateIHM() {
 
     auto touch = M5.Touch.getDetail();
 
+    // Traitement evenementiel
     if (touch.wasPressed()) {
 
         int x = touch.x;
@@ -186,17 +197,37 @@ void updateIHM() {
                     handleScannerTouch(x, y);
                     break;
 
+                case Screen::RAW_VIEWER:
+                    handleRawViewerTouch(x, y);
+                    break;
+
+                case Screen::FSK_VIEWER:
+                    handleFskViewerTouch(x, y);
+                    break;
+
+                case Screen::ANALYZER:
+                    handleAnalyzerTouch(x, y);
+                    break;
+
                 default:
                     break;
             }
         }
     }
 
-    // Actualisation des ecrans dynamiques
+    // Traitement cyclique
     switch (currentScreen) {
 
         case Screen::SCANNER:
             updateScanner();
+            break;
+
+        case Screen::RAW_VIEWER:
+            updateRawViewer();
+            break;
+
+        case Screen::FSK_VIEWER:
+            updateFskViewer();
             break;
 
         default:
