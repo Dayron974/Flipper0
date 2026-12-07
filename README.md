@@ -94,8 +94,10 @@ Utilisée pour la gestion de l'affichage et de l'interface graphique.
 ### RadioLib
 
 ```ini
-jgromes/RadioLib
+jgromes/RadioLib@8.0.0
 ```
+
+La version est fixée : RadioLib 8 a changé ses fonctions (fréquences en Hz, `begin(ConfigFSK_t)`), le code ne compile pas avec une autre version.
 
 Bibliothèque utilisée pour piloter les transceivers radio, notamment le **CC1101**.
 
@@ -152,6 +154,63 @@ Pour ouvrir le moniteur :
 ```bash
 pio device monitor
 ```
+
+---
+
+## Organisation du code
+
+```text
+include/
+  radio_interface.h   Interface radio <-> IHM (les écrans n'appellent que ces fonctions)
+  decoder.h           Décodeur des trames (B03)
+  ihm.h               Écrans, couleurs, captures partagées avec l'analyseur
+src/
+  main.cpp            setup() / loop() : moniteur série + radio + IHM
+  radio/radio.cpp     Partie A : CC1101 (test, scan RSSI, recherche de fréquence, captures RAW et FSK)
+  decoder.cpp         Partie B : décodage EV1527 (PWM) des captures RAW, affichage des paquets FSK
+  ihm/*.cpp           Partie C : accueil, scanner, visualiseurs RAW et FSK, analyseur
+  victime/            Émetteur de test (2e module CC1101) : FSK, OOK, GFSK, mode automatique
+docs/                 Spécification radio et analyse des risques cyber
+```
+
+### Deux programmes dans le même projet
+
+| Environnement PlatformIO | Programme | Fichiers compilés |
+|---|---|---|
+| `env:tab5` (par défaut) | Récepteur Flipper0 | tout `src/` sauf `src/victime/` |
+| `env:victime` | Émetteur de test | `src/victime/` uniquement |
+
+Choisir l'environnement dans la barre du bas de VS Code, ou `pio run -e victime -t upload`.
+
+### Câblage du CC1101 (M-BUS de la Tab5)
+
+| CC1101 | GPIO Tab5 | Broche M-BUS |
+|---|---|---|
+| VCC (3,3 V uniquement) | 3V3 | 12 |
+| GND | GND | 1 |
+| SCK | G5 | 11 |
+| MISO (GDO1) | G19 | 9 |
+| MOSI | G18 | 7 |
+| CSN | G2 | 21 |
+| GDO0 | G3 | 19 |
+| GDO2 | G4 (émetteur uniquement) | — |
+
+### Commandes du moniteur série (récepteur)
+
+| Touche | Action |
+|---|---|
+| `t` | A03 – test du raccordement |
+| `s` | A04 – scan RSSI 433,05–434,79 MHz, 3 bandes × 5 passes (CSV `SCAN;…`) |
+| `f` | A04 – recherche de la fréquence d'une télécommande (bouton appuyé), mémorisée pour RAW/FSK |
+| `r` | A05 – capture RAW horodatée (CSV `RAW;…`) + décodage (`DEC_RAW;…`) |
+| `p` | A05 – capture paquets FSK horodatée (CSV `PKT;…`) + `DEC_FSK;…` |
+| `d` | B03 – tests du décodeur sans radio |
+| `x` | arrêter |
+| `h` | aide |
+
+### Mode simulation
+
+Dans `src/radio/radio.cpp`, `SIMULATION_RADIO = true` fait recevoir à l'IHM des signaux simulés, pour travailler sur les écrans sans CC1101.
 
 ---
 
