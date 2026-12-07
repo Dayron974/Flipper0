@@ -576,7 +576,11 @@ static void simulerFSK()
 bool radioIsSimulated() { return SIMULATION_RADIO; }
 
 uint32_t radioGetFrequency() { return frequenceCible; }
-void radioSetFrequency(uint32_t frequencyHz) { frequenceCible = frequencyHz; }
+void radioSetFrequency(uint32_t frequencyHz)
+{
+  frequenceCible = frequencyHz;
+  Serial.printf("# Frequence de capture RAW / FSK : %.3f MHz\n", frequenceCible / 1e6);
+}
 
 // ----- Scanner -----
 bool radioScanStart(uint8_t profile)

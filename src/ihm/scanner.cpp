@@ -18,6 +18,10 @@ static constexpr float RSSI_MAX = -40.0f;
 static constexpr uint16_t COLOR_PEAK = 0xFFE0;
 static constexpr uint16_t COLOR_STOP = 0xA145;
 
+// Un pic doit depasser le niveau moyen de 20 dB pour devenir
+// la frequence de capture RAW / FSK (meme regle que la commande f)
+static constexpr float PEAK_MARGIN_DB = 20.0f;
+
 // Bandes passantes disponibles, en kHz
 static constexpr int bandwidths[] = {58, 135, 325};
 
@@ -269,7 +273,27 @@ static void finishScanner(const char* status) {
         }
     }
 
-    drawStatus(status);
+    // Pic nettement au-dessus du bruit :
+    // il devient la frequence des captures RAW et FSK
+    const char* message = status;
+
+    if (pointIndex > 0) {
+
+        float sum = 0;
+
+        for (int i = 0; i < pointIndex; i++) {
+            sum += rssiValues[i];
+        }
+
+        float noise = sum / pointIndex;
+
+        if (peakRSSI - noise >= PEAK_MARGIN_DB) {
+            radioSetFrequency(peakFrequency);
+            message = "Peak set as capture freq";
+        }
+    }
+
+    drawStatus(message);
 }
 
 void stopScanner() {
