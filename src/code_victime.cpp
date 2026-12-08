@@ -18,7 +18,7 @@
 #define DEBIT_BPS      4800
 #define DEVIATION_HZ   5000
 #define BANDE_RX_HZ    135000
-#define PUISSANCE_DBM  0
+#define PUISSANCE_DBM  -10
 
 #define INTERVALLE_MS  5000UL
 #define MAX_TRAMES     20
@@ -70,9 +70,9 @@ void aide() {
     Serial.println("==============================");
 
     Serial.println("t : tester le CC1101");
-    Serial.println("f : emission FSK");
-    Serial.println("o : emission OOK");
-    Serial.println("g : emission GFSK");
+    Serial.println("f : emission FSK-NRZ");
+    Serial.println("o : emission OOK-NRZ");
+    Serial.println("g : emission GFSK-NRZ");
     Serial.println("a : emission automatique");
     Serial.println("x : arreter les emissions");
 
@@ -101,7 +101,12 @@ void afficherConfiguration() {
     Serial.printf("Modulation : %s\n",
                   nomModulation());
 
+    Serial.println("Codage : NRZ");
+
     Serial.printf("Debit : %d bps\n", DEBIT_BPS);
+
+    Serial.printf("Duree d'un bit : %.2f us\n",
+                  1000000.0 / DEBIT_BPS);
 
     if (modulation != OOK) {
         Serial.printf("Deviation : %d Hz\n",
@@ -141,10 +146,19 @@ void initialiserRadio() {
         return;
     }
 
+    // Configuration explicite du codage NRZ
+    state = radio.setEncoding(RADIOLIB_ENCODING_NRZ);
+
+    if (state != RADIOLIB_ERR_NONE) {
+        Serial.printf("Erreur codage NRZ : %d\n", state);
+        return;
+    }
+
     modulation = FSK;
     radioOK = true;
 
     Serial.println("CC1101 initialise : OK");
+    Serial.println("Codage NRZ : OK");
 
     Serial.printf("Version : 0x%02X\n",
                   radio.getChipVersion());
@@ -193,11 +207,20 @@ bool changerModulation(Modulation nouvelle) {
         }
     }
 
+    // Maintien du codage NRZ
+    if (state == RADIOLIB_ERR_NONE) {
+        state = radio.setEncoding(
+            RADIOLIB_ENCODING_NRZ
+        );
+    }
+
     if (state == RADIOLIB_ERR_NONE) {
         modulation = nouvelle;
 
         Serial.printf("Modulation active : %s\n",
                       nomModulation());
+
+        Serial.println("Codage actif : NRZ");
 
         return true;
     }
@@ -237,6 +260,45 @@ void changerFrequence(uint32_t nouvelleFreq) {
     }
 }
 
+// ================= AFFICHAGE DES DONNEES =================
+
+void afficherDonnees(const char* message, size_t longueur) {
+
+    Serial.printf("ASCII : %s\n", message);
+
+    Serial.printf("Longueur : %u octets\n",
+                  (unsigned)longueur);
+
+    Serial.printf("Nombre de bits utiles : %u\n",
+                  (unsigned)(longueur * 8));
+
+    // Affichage hexadecimal
+    Serial.print("HEX : ");
+
+    for (size_t i = 0; i < longueur; i++) {
+        Serial.printf("%02X",
+                      (unsigned)(uint8_t)message[i]);
+    }
+
+    Serial.println();
+
+    // Affichage binaire
+    Serial.print("BIN : ");
+
+    for (size_t i = 0; i < longueur; i++) {
+
+        uint8_t octet = (uint8_t)message[i];
+
+        for (int b = 7; b >= 0; b--) {
+            Serial.print((octet >> b) & 1);
+        }
+
+        Serial.print(" ");
+    }
+
+    Serial.println();
+}
+
 // ================= EMISSION =================
 
 bool emettreTrame() {
@@ -251,21 +313,34 @@ bool emettreTrame() {
              "VICTIME_TEST_%s_%lu",
              nomModulation(), ++compteur);
 
+    size_t longueur = strlen(message);
+
     Serial.println("\n--- EMISSION ---");
+
+    Serial.printf("Numero de trame : %lu\n",
+                  compteur);
 
     Serial.printf("Modulation : %s\n",
                   nomModulation());
 
+    Serial.println("Codage : NRZ");
+
     Serial.printf("Frequence : %.3f MHz\n",
                   frequence / 1000000.0);
 
-    Serial.printf("Message : %s\n", message);
+    Serial.printf("Puissance : %d dBm\n",
+                  PUISSANCE_DBM);
+
+    Serial.printf("Debit : %d bps\n",
+                  DEBIT_BPS);
+
+    afficherDonnees(message, longueur);
 
     unsigned long debut = millis();
 
     int state = radio.transmit(
         (uint8_t*)message,
-        strlen(message)
+        longueur
     );
 
     Serial.printf("Duree TX : %lu ms\n",
@@ -281,6 +356,8 @@ bool emettreTrame() {
     }
 
     radio.standby();
+
+    Serial.println("---------------------------");
 
     return state == RADIOLIB_ERR_NONE;
 }
@@ -388,6 +465,14 @@ void loop() {
             case 'h':
                 aide();
                 break;
+
+            case '\n':
+            case '\r':
+                break;
+
+            default:
+                Serial.println("Commande inconnue");
+                break;
         }
     }
 
@@ -397,7 +482,12 @@ void loop() {
         derniereEmission = millis();
 
         if (emettreTrame()) {
+
             tramesAuto++;
+
+            Serial.printf("Progression : %u/%d\n",
+                          tramesAuto, MAX_TRAMES);
+
         } else {
             modeAuto = false;
         }
