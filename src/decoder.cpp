@@ -265,3 +265,94 @@ void testDecodeur()
   analyserFSK(pkt, 2, true, false, 8);
   analyserFSK(pkt, 2, false, false, 9);
 }
+// =====================================================================
+//  Caracterisation du signal OOK (partie analyse)
+//  Ne decode pas le message : dit de quel CODAGE il s'agit.
+//    PWM (EV1527) : durees T et 3T        -> 0 = +T -3T, 1 = +3T -T
+//    Manchester   : durees T et 2T        -> le bit est le sens de la transition
+//    PPM          : hauts tous egaux, bas variables
+// =====================================================================
+static uint32_t estimerT_carac(const int32_t* d, size_t n)
+{
+  std::vector<int32_t> v;
+  for (size_t i = 0; i < n; i++)
+  {
+    int32_t a = d[i] < 0 ? -d[i] : d[i];
+    if (a >= 100 && a <= 2500) v.push_back(a);
+  }
+  if (v.size() < 8) return 0;
+  std::sort(v.begin(), v.end());
+  return v[v.size() / 4];
+}
+
+RawCharacter caracteriserRAW(const int32_t* d, size_t n)
+{
+  RawCharacter r = {false, 0, 0, 0, 0, 0, 1, "indetermine"};
+  uint32_t T = estimerT_carac(d, n);
+  if (T == 0) return r;
+  r.valid = true;
+  r.T = T;
+
+  auto mult = [&](int32_t v) -> int {
+    int32_t a = v < 0 ? -v : v;
+    int m = (int)((a + T / 2) / T);
+    return m < 1 ? 1 : m;
+  };
+
+  // Statistiques de niveaux sur la zone de donnees (on exclut les silences > 6 T)
+  size_t total = 0, c1 = 0, c2 = 0, c3 = 0;
+  uint16_t longGaps = 0;
+  size_t hautsUnNiveau = 0, hautsTotal = 0;  // pour detecter la PPM
+  int hautNiveauRef = -1;
+  bool hautConstant = true;
+
+  for (size_t i = 0; i < n; i++)
+  {
+    int m = mult(d[i]);
+    if (d[i] < 0 && m >= 8) { longGaps++; continue; }
+    if (m >= 6) continue;
+    total++;
+    if (m == 1) c1++;
+    else if (m == 2) c2++;
+    else if (m == 3) c3++;
+    if (d[i] > 0)
+    {
+      hautsTotal++;
+      if (hautNiveauRef < 0) hautNiveauRef = m;
+      else if (m != hautNiveauRef) hautConstant = false;
+      if (m == 1) hautsUnNiveau++;
+    }
+  }
+  if (total == 0) { r.valid = false; return r; }
+
+  r.fracT  = (float)c1 / total;
+  r.frac2T = (float)c2 / total;
+  r.frac3T = (float)c3 / total;
+  r.longGaps = longGaps;
+  r.frames = longGaps > 0 ? longGaps : 1;
+
+  if (r.fracT + r.frac2T > 0.80f && r.frac2T > 0.15f && r.frac3T < 0.10f)
+    r.encoding = "Manchester";
+  else if (r.fracT + r.frac3T > 0.70f && r.frac3T > 0.15f && r.frac2T < 0.30f)
+    r.encoding = "PWM (EV1527/PT2262)";
+  else if (hautConstant && hautsTotal > 0 && hautsUnNiveau == hautsTotal)
+    r.encoding = "PPM (position d'impulsion)";
+  else
+    r.encoding = "indetermine";
+
+  return r;
+}
+
+void afficherCaracterisation(const int32_t* d, size_t n, uint32_t id)
+{
+  RawCharacter r = caracteriserRAW(d, n);
+  if (!r.valid)
+  {
+    Serial.printf("CARAC;%lu;indetermine;pas assez d'impulsions\n", (unsigned long)id);
+    return;
+  }
+  Serial.printf("CARAC;%lu;OOK;T=%lu us;T:%.0f%% 2T:%.0f%% 3T:%.0f%%;silences:%u;trames:%u;codage:%s\n",
+                (unsigned long)id, (unsigned long)r.T,
+                r.fracT * 100, r.frac2T * 100, r.frac3T * 100,
+                (unsigned)r.longGaps, (unsigned)r.frames, r.encoding);
+}

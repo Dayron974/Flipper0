@@ -72,7 +72,12 @@ public:
 static CC1101Flipper radio(new Module(PIN_CSN, PIN_GDO0, RADIOLIB_NC, RADIOLIB_NC, SPI));
 
 // Frequence utilisee par RAW et FSK : 433,92 MHz au demarrage, remplacee par celle trouvee avec f
-static uint32_t frequenceCible = FREQUENCE_HZ;
+// Deux frequences distinctes :
+//   frequenceRAW : captures RAW / scan / recherche f (telecommandes inconnues)
+//   frequenceFSK : liaison avec l'emetteur FSK (ta camarade), fixe par defaut
+// On les separe pour qu'une recherche de telecommande ne casse pas la liaison FSK.
+static uint32_t frequenceRAW = FREQUENCE_HZ;
+static uint32_t frequenceFSK = FREQUENCE_HZ;
 
 // Derniere capture RAW, gardee pour le rejeu (commande j)
 static int32_t lastCapture[MAX_FRONTS];
@@ -107,10 +112,10 @@ static bool stopDemande()
 }
 
 // Demarre le CC1101 avec nos reglages
-static int demarrerRadio(uint32_t bandeRxHz)
+static int demarrerRadio(uint32_t freqHz, uint32_t bandeRxHz)
 {
   ConfigFSK_t cfg;
-  cfg.frequency = frequenceCible;
+  cfg.frequency = freqHz;
   cfg.bitRate = DEBIT_BPS;
   cfg.frequencyDeviation = DEVIATION_HZ;
   cfg.receiverBandwidth = bandeRxHz;
@@ -202,7 +207,7 @@ static void testRaccordement()
   Serial.println("\n# ===== A03 : test du raccordement =====");
 
   // 1) Le pilote lit le registre VERSION et configure la puce
-  int code = demarrerRadio(BANDE_RAW_HZ);
+  int code = demarrerRadio(frequenceRAW, BANDE_RAW_HZ);
   afficher("1. puce detectee", code);
   if (code != RADIOLIB_ERR_NONE)
   {
@@ -217,7 +222,7 @@ static void testRaccordement()
   afficher("3. ecriture/relecture", (c1 != RADIOLIB_ERR_NONE) ? c1 : c2);
 
   // 4) En OOK brut, GDO0 bouge avec le bruit : teste le fil GDO0
-  demarrerRadio(BANDE_RAW_HZ);
+  demarrerRadio(frequenceRAW, BANDE_RAW_HZ);
   passerEnOOK();
   nbFrontsTest = 0;
   attachInterrupt(digitalPinToInterrupt(PIN_GDO0), compterFront, CHANGE);
@@ -264,7 +269,7 @@ static void scanRSSI()
 
   for (int r = 0; r < 3; r++)
   {
-    int code = demarrerRadio(BANDES_SCAN[r]);
+    int code = demarrerRadio(frequenceRAW, BANDES_SCAN[r]);
     if (code != RADIOLIB_ERR_NONE) { afficher("demarrage scan", code); return; }
     radio.setOOK(true);
 
@@ -297,7 +302,7 @@ static void rechercheFrequence()
 {
   arreterRadio();
   Serial.println("\n# ===== Recherche de frequence 430 - 440 MHz (x pour arreter) =====");
-  int code = demarrerRadio(RECH_BANDE_HZ);
+  int code = demarrerRadio(frequenceRAW, RECH_BANDE_HZ);
   if (code == RADIOLIB_ERR_NONE) code = radio.setOOK(true);
   afficher("demarrage recherche", code);
   if (code != RADIOLIB_ERR_NONE) return;
@@ -327,13 +332,13 @@ static void rechercheFrequence()
     if (pic - bruit >= RECH_MARGE_DB && pic > meilleurPic)
     {
       meilleurPic = pic;
-      frequenceCible = freqPic;
+      frequenceRAW = freqPic;
       Serial.print("  <- signal retenu");
     }
     Serial.println();
   }
   radio.standby();
-  Serial.printf("# Recherche arretee. Frequence utilisee pour RAW et FSK : %.3f MHz\n", frequenceCible / 1e6);
+  Serial.printf("# Recherche arretee. Frequence RAW : %.3f MHz (la FSK reste a %.3f MHz)\n", frequenceRAW / 1e6, frequenceFSK / 1e6);
 }
 
 // =====================================================================
@@ -363,6 +368,7 @@ static void publierRAW(const int32_t* d, uint16_t n, uint32_t perdus, float rssi
   Serial.println();
 
   analyserRAW(d, n, perdus, numeroTrame);
+  afficherCaracterisation(d, n, numeroTrame);   // decrit le codage (Manchester, PWM...)
 
   if (etatRaw == RawRxState::WAITING)
   {
@@ -391,8 +397,8 @@ static void envoyerTrame()
 static bool demarrerRAW(bool ihm)
 {
   arreterRadio();
-  Serial.printf("\n# ===== A05 : capture RAW a %.3f MHz (x pour arreter) =====\n", frequenceCible / 1e6);
-  int code = demarrerRadio(BANDE_RAW_HZ);
+  Serial.printf("\n# ===== A05 : capture RAW a %.3f MHz (x pour arreter) =====\n", frequenceRAW / 1e6);
+  int code = demarrerRadio(frequenceRAW, BANDE_RAW_HZ);
   if (code == RADIOLIB_ERR_NONE) code = passerEnOOK();
   afficher("reception OOK", code);
   if (code != RADIOLIB_ERR_NONE) return false;
@@ -489,8 +495,8 @@ static void publierFSK(const uint8_t* d, size_t n, size_t longueurOriginale, flo
 static bool demarrerPaquets(bool ihm)
 {
   arreterRadio();
-  Serial.printf("\n# ===== A05 : capture paquets FSK a %.3f MHz (x pour arreter) =====\n", frequenceCible / 1e6);
-  int code = demarrerRadio(BANDE_PKT_HZ);
+  Serial.printf("\n# ===== A05 : capture paquets FSK a %.3f MHz (x pour arreter) =====\n", frequenceFSK / 1e6);
+  int code = demarrerRadio(frequenceFSK, BANDE_PKT_HZ);
   if (code == RADIOLIB_ERR_NONE) code = radio.packetMode();
   if (code == RADIOLIB_ERR_NONE)
   {
@@ -583,11 +589,11 @@ static void simulerFSK()
 // =====================================================================
 bool radioIsSimulated() { return SIMULATION_RADIO; }
 
-uint32_t radioGetFrequency() { return frequenceCible; }
+uint32_t radioGetFrequency() { return frequenceRAW; }
 void radioSetFrequency(uint32_t frequencyHz)
 {
-  frequenceCible = frequencyHz;
-  Serial.printf("# Frequence de capture RAW / FSK : %.3f MHz\n", frequenceCible / 1e6);
+  frequenceRAW = frequencyHz;
+  Serial.printf("# Frequence de capture RAW : %.3f MHz\n", frequenceRAW / 1e6);
 }
 
 // ----- Scanner -----
@@ -596,7 +602,7 @@ bool radioScanStart(uint8_t profile)
   if (profile >= 3 || radioRawIsRunning() || radioFskIsRunning()) return false;
   if (SIMULATION_RADIO) return true;
   arreterRadio();
-  int code = demarrerRadio(BANDES_SCAN[profile]);
+  int code = demarrerRadio(frequenceRAW, BANDES_SCAN[profile]);
   if (code == RADIOLIB_ERR_NONE) code = radio.setOOK(true);
   return code == RADIOLIB_ERR_NONE;
 }
@@ -692,7 +698,7 @@ static void rejouerRAW(int repetitions)
   }
 
   arreterRadio();
-  int code = demarrerRadio(BANDE_RAW_HZ);
+  int code = demarrerRadio(frequenceRAW, BANDE_RAW_HZ);
   if (code == RADIOLIB_ERR_NONE) code = radio.setOOK(true);
   if (code == RADIOLIB_ERR_NONE) code = radio.setOutputPower(PUISSANCE_DBM);
   if (code == RADIOLIB_ERR_NONE) code = radio.transmitDirectAsync();   // emission : on pilote GDO0 nous-memes
@@ -700,7 +706,7 @@ static void rejouerRAW(int repetitions)
   if (code != RADIOLIB_ERR_NONE) { arreterRadio(); return; }
 
   Serial.printf("# Rejeu de %u impulsions a %.3f MHz, %d fois (+%d dBm)\n",
-                lastCaptureLen, frequenceCible / 1e6, repetitions, PUISSANCE_DBM);
+                lastCaptureLen, frequenceRAW / 1e6, repetitions, PUISSANCE_DBM);
 
   pinMode(PIN_GDO0, OUTPUT);
   for (int r = 0; r < repetitions; r++)
