@@ -74,6 +74,10 @@ static CC1101Flipper radio(new Module(PIN_CSN, PIN_GDO0, RADIOLIB_NC, RADIOLIB_N
 // Frequence utilisee par RAW et FSK : 433,92 MHz au demarrage, remplacee par celle trouvee avec f
 static uint32_t frequenceCible = FREQUENCE_HZ;
 
+// Derniere capture RAW, gardee pour le rejeu (commande j)
+static int32_t lastCapture[MAX_FRONTS];
+static uint16_t lastCaptureLen = 0;
+
 // Ce que fait la radio en ce moment
 enum class ModeRadio { ARRET, RAW, PAQUETS };
 static ModeRadio mode = ModeRadio::ARRET;
@@ -348,6 +352,10 @@ static void publierRAW(const int32_t* d, uint16_t n, uint32_t perdus, float rssi
 {
   if (n < MIN_FRONTS) return;
   numeroTrame++;
+
+  // On garde cette trame pour un eventuel rejeu (commande j)
+  lastCaptureLen = n;
+  for (uint16_t i = 0; i < n; i++) lastCapture[i] = d[i];
 
   Serial.printf("RAW;%lu;%lld;%.0f;%u;%lu;", (unsigned long)numeroTrame, (long long)debutUs, rssiMax, n,
                 (unsigned long)perdus);
@@ -668,6 +676,51 @@ FskRxState radioFskPoll()
 }
 
 // =====================================================================
+//              Rejeu de la derniere capture RAW (commande j)
+//  A n'utiliser que sur SES PROPRES equipements a code fixe.
+//  Sur un code tournant, le rejeu d'un ancien message ne fait rien.
+//  Principe : l'inverse de la capture. Au lieu de MESURER les durees
+//  sur GDO0, on les IMPOSE : porteuse allumee pour une duree positive,
+//  eteinte pour une duree negative.
+// =====================================================================
+static void rejouerRAW(int repetitions)
+{
+  if (lastCaptureLen < MIN_FRONTS)
+  {
+    Serial.println("# Rien a rejouer : fais d'abord une capture avec r");
+    return;
+  }
+
+  arreterRadio();
+  int code = demarrerRadio(BANDE_RAW_HZ);
+  if (code == RADIOLIB_ERR_NONE) code = radio.setOOK(true);
+  if (code == RADIOLIB_ERR_NONE) code = radio.setOutputPower(PUISSANCE_DBM);
+  if (code == RADIOLIB_ERR_NONE) code = radio.transmitDirectAsync();   // emission : on pilote GDO0 nous-memes
+  afficher("emission OOK", code);
+  if (code != RADIOLIB_ERR_NONE) { arreterRadio(); return; }
+
+  Serial.printf("# Rejeu de %u impulsions a %.3f MHz, %d fois (+%d dBm)\n",
+                lastCaptureLen, frequenceCible / 1e6, repetitions, PUISSANCE_DBM);
+
+  pinMode(PIN_GDO0, OUTPUT);
+  for (int r = 0; r < repetitions; r++)
+  {
+    for (uint16_t i = 0; i < lastCaptureLen; i++)
+    {
+      int32_t d = lastCapture[i];
+      digitalWrite(PIN_GDO0, d > 0 ? HIGH : LOW);
+      delayMicroseconds((uint32_t)(d > 0 ? d : -d));
+    }
+    digitalWrite(PIN_GDO0, LOW);   // porteuse eteinte entre deux repetitions
+    delay(20);
+  }
+  pinMode(PIN_GDO0, INPUT);
+
+  arreterRadio();
+  Serial.println("# Rejeu termine");
+}
+
+// =====================================================================
 //                  Demarrage, service et moniteur serie
 // =====================================================================
 void radioInit()
@@ -692,6 +745,7 @@ void radioAideSerie()
   Serial.println("# r : capture RAW (A05)");
   Serial.println("# p : capture paquets FSK (A05)");
   Serial.println("# d : tests du decodeur sans radio (B03)");
+  Serial.println("# j : rejouer la derniere capture RAW (code fixe, tes equipements)");
   Serial.println("# x : arreter une mesure en cours");
   if (SIMULATION_RADIO) Serial.println("# MODE SIMULATION : t s f r p desactives");
 }
@@ -700,10 +754,11 @@ void radioCommandeSerie(char c)
 {
   if (c == 'd') { testDecodeur(); return; }
   if (c == 'x') { arreterRadio(); Serial.println("# Stop"); return; }
+  if (c == 'j' && !SIMULATION_RADIO) { rejouerRAW(5); return; }
 
   if (SIMULATION_RADIO)
   {
-    if (c == 't' || c == 's' || c == 'f' || c == 'r' || c == 'p')
+    if (c == 't' || c == 's' || c == 'f' || c == 'r' || c == 'p' || c == 'j')
       Serial.println("# Commande radio desactivee en mode simulation");
     return;
   }
