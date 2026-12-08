@@ -46,7 +46,8 @@ uint32_t frequence = FREQ_HZ;
 enum Modulation {
     FSK,
     OOK,
-    GFSK
+    GFSK,
+    OOK_PWM
 };
 
 Modulation modulation = FSK;
@@ -55,11 +56,16 @@ Modulation modulation = FSK;
 
 const char* nomModulation() {
     switch (modulation) {
-        case FSK:  return "FSK";
-        case OOK:  return "OOK";
-        case GFSK: return "GFSK";
-        default:   return "INCONNUE";
+        case FSK:     return "FSK";
+        case OOK:     return "OOK";
+        case GFSK:    return "GFSK";
+        case OOK_PWM: return "OOK-PWM";
+        default:      return "INCONNUE";
     }
+}
+
+const char* nomCodage() {
+    return modulation == OOK_PWM ? "PWM TEST" : "NRZ";
 }
 
 // ================= MENU =================
@@ -73,6 +79,7 @@ void aide() {
     Serial.println("f : emission FSK-NRZ");
     Serial.println("o : emission OOK-NRZ");
     Serial.println("g : emission GFSK-NRZ");
+    Serial.println("w : test PWM synthetique");
     Serial.println("a : emission automatique");
     Serial.println("x : arreter les emissions");
 
@@ -101,14 +108,13 @@ void afficherConfiguration() {
     Serial.printf("Modulation : %s\n",
                   nomModulation());
 
-    Serial.println("Codage : NRZ");
+    Serial.printf("Codage : %s\n",
+                  nomCodage());
 
-    Serial.printf("Debit : %d bps\n", DEBIT_BPS);
+    Serial.printf("Debit radio : %d bps\n",
+                  DEBIT_BPS);
 
-    Serial.printf("Duree d'un bit : %.2f us\n",
-                  1000000.0 / DEBIT_BPS);
-
-    if (modulation != OOK) {
+    if (modulation != OOK && modulation != OOK_PWM) {
         Serial.printf("Deviation : %d Hz\n",
                       DEVIATION_HZ);
     }
@@ -141,16 +147,14 @@ void initialiserRadio() {
 
     int state = radio.begin(cfg);
 
-    if (state != RADIOLIB_ERR_NONE) {
-        Serial.printf("Erreur CC1101 : %d\n", state);
-        return;
+    if (state == RADIOLIB_ERR_NONE) {
+        state = radio.setEncoding(
+            RADIOLIB_ENCODING_NRZ
+        );
     }
 
-    // Configuration explicite du codage NRZ
-    state = radio.setEncoding(RADIOLIB_ENCODING_NRZ);
-
     if (state != RADIOLIB_ERR_NONE) {
-        Serial.printf("Erreur codage NRZ : %d\n", state);
+        Serial.printf("Erreur CC1101 : %d\n", state);
         return;
     }
 
@@ -158,7 +162,6 @@ void initialiserRadio() {
     radioOK = true;
 
     Serial.println("CC1101 initialise : OK");
-    Serial.println("Codage NRZ : OK");
 
     Serial.printf("Version : 0x%02X\n",
                   radio.getChipVersion());
@@ -184,51 +187,46 @@ bool changerModulation(Modulation nouvelle) {
 
     if (state == RADIOLIB_ERR_NONE) {
 
-        if (nouvelle == FSK) {
-            state = radio.setDataShaping(
-                RADIOLIB_SHAPING_NONE
-            );
-        }
-
-        else if (nouvelle == OOK) {
-            state = radio.setDataShaping(
-                RADIOLIB_SHAPING_NONE
-            );
-
-            if (state == RADIOLIB_ERR_NONE) {
-                state = radio.setOOK(true);
-            }
-        }
-
-        else if (nouvelle == GFSK) {
+        if (nouvelle == GFSK) {
             state = radio.setDataShaping(
                 RADIOLIB_SHAPING_0_5
             );
         }
+
+        else {
+            state = radio.setDataShaping(
+                RADIOLIB_SHAPING_NONE
+            );
+        }
     }
 
-    // Maintien du codage NRZ
+    if (state == RADIOLIB_ERR_NONE &&
+        (nouvelle == OOK || nouvelle == OOK_PWM)) {
+
+        state = radio.setOOK(true);
+    }
+
     if (state == RADIOLIB_ERR_NONE) {
         state = radio.setEncoding(
             RADIOLIB_ENCODING_NRZ
         );
     }
 
-    if (state == RADIOLIB_ERR_NONE) {
-        modulation = nouvelle;
-
-        Serial.printf("Modulation active : %s\n",
-                      nomModulation());
-
-        Serial.println("Codage actif : NRZ");
-
-        return true;
+    if (state != RADIOLIB_ERR_NONE) {
+        Serial.printf("Erreur modulation : %d\n", state);
+        radioOK = false;
+        return false;
     }
 
-    Serial.printf("Erreur modulation : %d\n", state);
+    modulation = nouvelle;
 
-    radioOK = false;
-    return false;
+    Serial.printf("Modulation active : %s\n",
+                  nomModulation());
+
+    Serial.printf("Codage : %s\n",
+                  nomCodage());
+
+    return true;
 }
 
 // ================= CHANGEMENT FREQUENCE =================
@@ -262,35 +260,28 @@ void changerFrequence(uint32_t nouvelleFreq) {
 
 // ================= AFFICHAGE DES DONNEES =================
 
-void afficherDonnees(const char* message, size_t longueur) {
-
-    Serial.printf("ASCII : %s\n", message);
+void afficherDonnees(const uint8_t* donnees,
+                     size_t longueur) {
 
     Serial.printf("Longueur : %u octets\n",
                   (unsigned)longueur);
 
-    Serial.printf("Nombre de bits utiles : %u\n",
+    Serial.printf("Nombre de bits : %u\n",
                   (unsigned)(longueur * 8));
 
-    // Affichage hexadecimal
     Serial.print("HEX : ");
 
     for (size_t i = 0; i < longueur; i++) {
-        Serial.printf("%02X",
-                      (unsigned)(uint8_t)message[i]);
+        Serial.printf("%02X", (unsigned)donnees[i]);
     }
 
     Serial.println();
-
-    // Affichage binaire
     Serial.print("BIN : ");
 
     for (size_t i = 0; i < longueur; i++) {
 
-        uint8_t octet = (uint8_t)message[i];
-
         for (int b = 7; b >= 0; b--) {
-            Serial.print((octet >> b) & 1);
+            Serial.print((donnees[i] >> b) & 1);
         }
 
         Serial.print(" ");
@@ -299,12 +290,66 @@ void afficherDonnees(const char* message, size_t longueur) {
     Serial.println();
 }
 
+// ================= TEST PWM SYNTHETIQUE =================
+
+// Motif de laboratoire uniquement.
+// Deux symboles de largeur differente,
+// transportes dans un paquet OOK.
+// Ce profil n'est pas un protocole EV1527.
+
+bool emettrePWM() {
+
+    const uint8_t motif[] = {
+        0x88, 0xEE, 0x88, 0xEE,
+        0xEE, 0x88, 0xEE, 0x88
+    };
+
+    Serial.println("\n--- TEST PWM SYNTHETIQUE ---");
+
+    Serial.printf("Numero : %lu\n", ++compteur);
+
+    Serial.printf("Frequence : %.3f MHz\n",
+                  frequence / 1000000.0);
+
+    Serial.printf("Puissance : %d dBm\n",
+                  PUISSANCE_DBM);
+
+    afficherDonnees(motif, sizeof(motif));
+
+    unsigned long debut = millis();
+
+    int state = radio.transmit(
+        motif,
+        sizeof(motif)
+    );
+
+    Serial.printf("Duree TX : %lu ms\n",
+                  millis() - debut);
+
+    radio.standby();
+
+    if (state == RADIOLIB_ERR_NONE) {
+        Serial.println("Motif PWM test emis : OK");
+        return true;
+    }
+
+    Serial.printf("Erreur emission : %d\n", state);
+    modeAuto = false;
+
+    return false;
+}
+
 // ================= EMISSION =================
 
 bool emettreTrame() {
+
     if (!radioOK) {
         Serial.println("Radio non initialisee");
         return false;
+    }
+
+    if (modulation == OOK_PWM) {
+        return emettrePWM();
     }
 
     char message[48];
@@ -317,13 +362,13 @@ bool emettreTrame() {
 
     Serial.println("\n--- EMISSION ---");
 
-    Serial.printf("Numero de trame : %lu\n",
-                  compteur);
+    Serial.printf("Numero : %lu\n", compteur);
 
     Serial.printf("Modulation : %s\n",
                   nomModulation());
 
-    Serial.println("Codage : NRZ");
+    Serial.printf("Codage : %s\n",
+                  nomCodage());
 
     Serial.printf("Frequence : %.3f MHz\n",
                   frequence / 1000000.0);
@@ -331,10 +376,12 @@ bool emettreTrame() {
     Serial.printf("Puissance : %d dBm\n",
                   PUISSANCE_DBM);
 
-    Serial.printf("Debit : %d bps\n",
-                  DEBIT_BPS);
+    Serial.printf("ASCII : %s\n", message);
 
-    afficherDonnees(message, longueur);
+    afficherDonnees(
+        (const uint8_t*)message,
+        longueur
+    );
 
     unsigned long debut = millis();
 
@@ -346,25 +393,23 @@ bool emettreTrame() {
     Serial.printf("Duree TX : %lu ms\n",
                   millis() - debut);
 
-    if (state == RADIOLIB_ERR_NONE) {
-        Serial.println("Trame emise : OK");
-    }
-
-    else {
-        Serial.printf("Erreur emission : %d\n", state);
-        modeAuto = false;
-    }
-
     radio.standby();
 
-    Serial.println("---------------------------");
+    if (state == RADIOLIB_ERR_NONE) {
+        Serial.println("Trame emise : OK");
+        return true;
+    }
 
-    return state == RADIOLIB_ERR_NONE;
+    Serial.printf("Erreur emission : %d\n", state);
+    modeAuto = false;
+
+    return false;
 }
 
 // ================= MODE AUTOMATIQUE =================
 
 void activerModeAuto() {
+
     if (!radioOK) {
         Serial.println("Radio non initialisee");
         return;
@@ -376,6 +421,10 @@ void activerModeAuto() {
     derniereEmission = millis() - INTERVALLE_MS;
 
     Serial.println("Mode automatique active");
+
+    Serial.printf("Mode : %s\n",
+                  nomModulation());
+
     Serial.println("Une trame toutes les 5 secondes");
     Serial.println("Maximum : 20 trames");
     Serial.println("Appuyer sur x pour arreter");
@@ -384,6 +433,7 @@ void activerModeAuto() {
 // ================= SETUP =================
 
 void setup() {
+
     Serial.begin(115200);
     delay(2000);
 
@@ -406,6 +456,7 @@ void setup() {
 void loop() {
 
     if (Serial.available()) {
+
         char c = Serial.read();
 
         switch (c) {
@@ -428,6 +479,12 @@ void loop() {
 
             case 'g':
                 if (changerModulation(GFSK)) {
+                    emettreTrame();
+                }
+                break;
+
+            case 'w':
+                if (changerModulation(OOK_PWM)) {
                     emettreTrame();
                 }
                 break;
@@ -493,7 +550,9 @@ void loop() {
         }
 
         if (tramesAuto >= MAX_TRAMES) {
+
             modeAuto = false;
+
             Serial.println("Fin du test automatique");
         }
     }
